@@ -365,26 +365,37 @@ def _sheet_csv(tab):
            f"?tqx=out:csv&sheet={quote(tab)}")
     return pd.read_csv(io.StringIO(requests.get(url, timeout=15).text))
 
+def _num(col):
+    """試算表 CSV 匯出會帶千分位逗號(例如 "6,071,830"),要先去掉才轉得成數字"""
+    return pd.to_numeric(col.astype(str).str.replace(",", "", regex=False).str.strip(),
+                         errors="coerce")
+
+def _pick(df, name, fallback):
+    """依欄名取欄;gviz 會補一堆空欄,所以不能用位置硬取"""
+    df.columns = [str(c).strip() for c in df.columns]
+    if name in df.columns:
+        return name
+    real = [c for c in df.columns if c and not c.startswith("Unnamed")]
+    return real[fallback] if len(real) > abs(fallback) else df.columns[fallback]
+
 @st.cache_data(ttl=1800)
 def get_return_data():
     try:
         v, f = _sheet_csv(RET_VAL_TAB), _sheet_csv(RET_FLOW_TAB)
     except Exception as e:
-        return None, None, str(e)
+        return None, None, f"讀取失敗：{e}"
     try:
-        v = v.rename(columns={v.columns[0]: "date"})
-        v["date"] = pd.to_datetime(v["date"], errors="coerce")
-        v["total"] = pd.to_numeric(v[v.columns[-1]], errors="coerce")
-        v = v.dropna(subset=["date", "total"]).sort_values("date").reset_index(drop=True)
-        f = f.rename(columns={f.columns[0]: "date", f.columns[1]: "amt"})
-        f["date"] = pd.to_datetime(f["date"], errors="coerce")
-        f["amt"] = pd.to_numeric(f["amt"], errors="coerce")
-        f = f.dropna(subset=["date", "amt"]).sort_values("date").reset_index(drop=True)
+        vd, vt = _pick(v, "日期", 0), _pick(v, "合計台幣", -1)
+        v = pd.DataFrame({"date": pd.to_datetime(v[vd], errors="coerce"),
+                          "total": _num(v[vt])}).dropna().sort_values("date").reset_index(drop=True)
+        fd, fa = _pick(f, "日期", 0), _pick(f, "金額台幣", 1)
+        f = pd.DataFrame({"date": pd.to_datetime(f[fd], errors="coerce"),
+                          "amt": _num(f[fa])}).dropna().sort_values("date").reset_index(drop=True)
         if len(v) < 2:
-            return None, None, "每日市值分頁資料不足"
+            return None, None, f"每日市值只讀到 {len(v)} 列"
         return v, f, None
     except Exception as e:
-        return None, None, str(e)
+        return None, None, f"解析失敗：{e}"
 
 def xirr(cfs):
     """cfs: [(date, amount)]，投入為負、期末市值為正。二分法求解。"""
