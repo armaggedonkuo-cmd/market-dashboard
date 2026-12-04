@@ -478,23 +478,31 @@ else:
 
         try:
             import altair as alt
-            _col = "#15883f" if _retN >= 0 else "#d6342b"
-            _d = _w[["date", "ret", "total", "basis"]]
-            _base = alt.Chart(_d).encode(
-                x=alt.X("date:T", title=None, axis=alt.Axis(format="%y-%m", tickCount=5)))
-            _area = _base.mark_area(opacity=0.15).encode(
-                y=alt.Y("ret:Q", title=None, axis=alt.Axis(format="+.0%")),
-                color=alt.condition(alt.datum.ret >= 0,
-                                    alt.value("#15883f"), alt.value("#d6342b")))
-            _line = _base.mark_line(strokeWidth=2, color=_col).encode(
-                y="ret:Q",
-                tooltip=[alt.Tooltip("date:T", title="日期", format="%Y-%m-%d"),
-                         alt.Tooltip("ret:Q", title="期間報酬", format="+.2%"),
-                         alt.Tooltip("total:Q", title="市值", format=",.0f"),
-                         alt.Tooltip("basis:Q", title="投入", format=",.0f")])
-            _zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(
-                color="#9aa3ad", strokeDash=[3, 3]).encode(y="y:Q")
-            st.altair_chart((_area + _zero + _line).properties(height=240),
+            GRN, RED = "#15883f", "#d6342b"
+            _d = _w[["date", "ret", "total", "basis"]].copy()
+            # 面積:clip 成正/負兩段,各自貼著零線填色
+            _d["fpos"] = _d["ret"].clip(lower=0)
+            _d["fneg"] = _d["ret"].clip(upper=0)
+            # 線:用 NaN 斷開,Vega 會自動跳過,所以線在零線上下換色而不被拉平
+            _d["lpos"] = _d["ret"].where(_d["ret"] >= 0)
+            _d["lneg"] = _d["ret"].where(_d["ret"] < 0)
+            _d["zero"] = 0.0
+
+            _x = alt.X("date:T", title=None, axis=alt.Axis(format="%y-%m", tickCount=5))
+            _tip = [alt.Tooltip("date:T", title="日期", format="%Y-%m-%d"),
+                    alt.Tooltip("ret:Q", title="期間報酬", format="+.2%"),
+                    alt.Tooltip("total:Q", title="市值", format=",.0f"),
+                    alt.Tooltip("basis:Q", title="投入", format=",.0f")]
+            _b = alt.Chart(_d).encode(x=_x)
+            _ay = alt.Y("fpos:Q", title=None, axis=alt.Axis(format="+.0%"))
+            _layers = [
+                _b.mark_area(opacity=0.18, color=GRN).encode(y=_ay, y2="zero:Q"),
+                _b.mark_area(opacity=0.18, color=RED).encode(y=alt.Y("fneg:Q", title=None), y2="zero:Q"),
+                alt.Chart(_d).mark_rule(color="#9aa3ad", strokeDash=[3, 3]).encode(y="zero:Q"),
+                _b.mark_line(strokeWidth=2, color=GRN).encode(y=alt.Y("lpos:Q", title=None), tooltip=_tip),
+                _b.mark_line(strokeWidth=2, color=RED).encode(y=alt.Y("lneg:Q", title=None), tooltip=_tip),
+            ]
+            st.altair_chart(alt.layer(*_layers).resolve_scale(y="shared").properties(height=240),
                             use_container_width=True)
         except Exception:
             st.line_chart(_w.set_index("date")["ret"], height=240)
