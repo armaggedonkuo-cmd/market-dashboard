@@ -356,6 +356,141 @@ def render_rows(rows, is_tw, head):
 st.markdown("<div class='card'>" + render_rows(tw_rows, True, "台股")
             + render_rows(us_rows, False, "美股") + "</div>", unsafe_allow_html=True)
 
+# ============ 投資報酬 ============
+RET_VAL_TAB, RET_FLOW_TAB = "每日市值", "現金流"
+
+def _sheet_csv(tab):
+    from urllib.parse import quote
+    url = (f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq"
+           f"?tqx=out:csv&sheet={quote(tab)}")
+    return pd.read_csv(io.StringIO(requests.get(url, timeout=15).text))
+
+@st.cache_data(ttl=1800)
+def get_return_data():
+    try:
+        v, f = _sheet_csv(RET_VAL_TAB), _sheet_csv(RET_FLOW_TAB)
+    except Exception as e:
+        return None, None, str(e)
+    try:
+        v = v.rename(columns={v.columns[0]: "date"})
+        v["date"] = pd.to_datetime(v["date"], errors="coerce")
+        v["total"] = pd.to_numeric(v[v.columns[-1]], errors="coerce")
+        v = v.dropna(subset=["date", "total"]).sort_values("date").reset_index(drop=True)
+        f = f.rename(columns={f.columns[0]: "date", f.columns[1]: "amt"})
+        f["date"] = pd.to_datetime(f["date"], errors="coerce")
+        f["amt"] = pd.to_numeric(f["amt"], errors="coerce")
+        f = f.dropna(subset=["date", "amt"]).sort_values("date").reset_index(drop=True)
+        if len(v) < 2:
+            return None, None, "每日市值分頁資料不足"
+        return v, f, None
+    except Exception as e:
+        return None, None, str(e)
+
+def xirr(cfs):
+    """cfs: [(date, amount)]，投入為負、期末市值為正。二分法求解。"""
+    if len(cfs) < 2:
+        return None
+    t0 = cfs[0][0]
+    npv = lambda r: sum(a / (1.0 + r) ** ((d - t0).days / 365.0) for d, a in cfs)
+    lo, hi = -0.95, 10.0
+    flo = npv(lo)
+    if flo * npv(hi) > 0:
+        return None
+    for _ in range(200):
+        m = (lo + hi) / 2.0
+        fm = npv(m)
+        if flo * fm <= 0:
+            hi = m
+        else:
+            lo, flo = m, fm
+    return (lo + hi) / 2.0
+
+RET_WINDOWS = [("1W", 7), ("1M", 30), ("3M", 91), ("6M", 182),
+               ("1Y", 365), ("3Y", 1095), ("5Y", 1825), ("自始", None)]
+
+st.markdown("<div class='sec'>投資報酬</div>", unsafe_allow_html=True)
+_vals, _flows, _err = get_return_data()
+
+if _err or _vals is None:
+    st.markdown(f"<div class='card mut'>報酬資料讀取失敗：{_err}</div>", unsafe_allow_html=True)
+else:
+    _lbl = st.radio("期間", [w[0] for w in RET_WINDOWS], index=7,
+                    horizontal=True, label_visibility="collapsed")
+    _days = dict(RET_WINDOWS)[_lbl]
+    _end = _vals["date"].iloc[-1]
+    _start = _vals["date"].iloc[0] if _days is None else _end - pd.Timedelta(days=_days)
+    _w = _vals[_vals["date"] >= _start].reset_index(drop=True)
+
+    if len(_w) < 2:
+        st.markdown(
+            f"<div class='card mut'>這個區間還沒有足夠的資料點。每日記錄從 "
+            f"{_vals['date'].iloc[0]:%Y-%m-%d} 開始，更早的部分只有每月底一筆，"
+            f"所以短區間要等每日資料累積起來才畫得出來。</div>", unsafe_allow_html=True)
+    else:
+        _v0, _vN = float(_w["total"].iloc[0]), float(_w["total"].iloc[-1])
+        _d0, _dN = _w["date"].iloc[0], _w["date"].iloc[-1]
+        _in = _flows[(_flows["date"] > _d0) & (_flows["date"] <= _dN)] if _flows is not None \
+              else pd.DataFrame(columns=["date", "amt"])
+
+        # 累計投入（期初市值 + 期間內淨投入），逐點計算
+        _cum = [_v0 + float(_in[_in["date"] <= d]["amt"].sum()) for d in _w["date"]]
+        _w = _w.assign(basis=_cum)
+        _w["ret"] = _w["total"] / _w["basis"] - 1.0
+        _basisN, _retN = _cum[-1], float(_w["ret"].iloc[-1])
+        _pl = _vN - _basisN
+
+        _cfs = [(_d0.to_pydatetime().date(), -_v0)]
+        _cfs += [(r.date.to_pydatetime().date(), -float(r.amt)) for r in _in.itertuples()]
+        _cfs += [(_dN.to_pydatetime().date(), _vN)]
+        _cfs.sort(key=lambda x: x[0])
+        _ann = xirr(_cfs)
+        _yrs = (_dN - _d0).days / 365.0
+
+        _c = "up" if _retN >= 0 else "dn"
+        _ca = "up" if _pl >= 0 else "dn"
+        m1, m2 = st.columns(2)
+        with m1:
+            st.markdown(f"<div class='card'><div class='mut'>年化報酬率（XIRR）</div>"
+                        f"<div class='big {_c}'>{pct(_ann*100) if _ann is not None else '—'}</div>"
+                        f"<div class='mut'>{_lbl} · {_yrs:.1f} 年</div></div>", unsafe_allow_html=True)
+        with m2:
+            st.markdown(f"<div class='card'><div class='mut'>期間報酬</div>"
+                        f"<div class='big {_c}'>{pct(_retN*100)}</div>"
+                        f"<div class='mut'>市值 {fmt(_vN)} ÷ 投入 {fmt(_basisN)}</div></div>",
+                        unsafe_allow_html=True)
+        st.markdown(f"<div class='card'><div class='hrow'><span>損益</span>"
+                    f"<span class='r {_ca}'>{_pl:+,.0f}</span></div>"
+                    f"<div class='hrow'><span>期初市值 <span class='mut'>{_d0:%Y-%m-%d}</span></span>"
+                    f"<span class='r'>{fmt(_v0)}</span></div>"
+                    f"<div class='hrow'><span>期間投入</span>"
+                    f"<span class='r'>{fmt(_basisN - _v0)}</span></div></div>", unsafe_allow_html=True)
+
+        try:
+            import altair as alt
+            _col = "#15883f" if _retN >= 0 else "#d6342b"
+            _d = _w[["date", "ret", "total", "basis"]]
+            _base = alt.Chart(_d).encode(
+                x=alt.X("date:T", title=None, axis=alt.Axis(format="%y-%m", tickCount=5)))
+            _area = _base.mark_area(opacity=0.15).encode(
+                y=alt.Y("ret:Q", title=None, axis=alt.Axis(format="+.0%")),
+                color=alt.condition(alt.datum.ret >= 0,
+                                    alt.value("#15883f"), alt.value("#d6342b")))
+            _line = _base.mark_line(strokeWidth=2, color=_col).encode(
+                y="ret:Q",
+                tooltip=[alt.Tooltip("date:T", title="日期", format="%Y-%m-%d"),
+                         alt.Tooltip("ret:Q", title="期間報酬", format="+.2%"),
+                         alt.Tooltip("total:Q", title="市值", format=",.0f"),
+                         alt.Tooltip("basis:Q", title="投入", format=",.0f")])
+            _zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(
+                color="#9aa3ad", strokeDash=[3, 3]).encode(y="y:Q")
+            st.altair_chart((_area + _zero + _line).properties(height=240),
+                            use_container_width=True)
+        except Exception:
+            st.line_chart(_w.set_index("date")["ret"], height=240)
+
+        st.caption("期間報酬＝期末市值 ÷（期初市值＋期間內投入）− 1；年化為該期間 XIRR（money-weighted），"
+                   "與試算表上的算法一致。2026-11 以前只有每月底一筆，之後由 Apps Script 每日記錄。")
+
 # ============ 情緒 / 領先 ============
 st.markdown("<div class='sec'>情緒 / 領先指標</div>", unsafe_allow_html=True)
 vixp = quotes.get("^VIX", (None, None))[0]
