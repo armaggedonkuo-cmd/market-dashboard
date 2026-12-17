@@ -488,7 +488,21 @@ else:
             _d["lneg"] = _d["ret"].where(_d["ret"] < 0)
             _d["zero"] = 0.0
 
-            _x = alt.X("date:T", title=None, axis=alt.Axis(format="%y-%m", tickCount=5))
+            # 橫軸刻度跟著區間長度走:短區間要看到日,長區間才用月
+            _span = (_dN - _d0).days
+            if _span <= 10:
+                _xax = alt.Axis(format="%m-%d", tickCount={"interval": "day", "step": 1})
+            elif _span <= 45:
+                _xax = alt.Axis(format="%m-%d", tickCount={"interval": "day", "step": 5})
+            elif _span <= 120:
+                _xax = alt.Axis(format="%m-%d", tickCount={"interval": "week", "step": 2})
+            elif _span <= 200:
+                _xax = alt.Axis(format="%y-%m", tickCount={"interval": "month", "step": 1})
+            elif _span <= 400:
+                _xax = alt.Axis(format="%y-%m", tickCount={"interval": "month", "step": 2})
+            else:
+                _xax = alt.Axis(format="%y-%m", tickCount=5)
+            _x = alt.X("date:T", title=None, axis=_xax)
             _tip = [alt.Tooltip("date:T", title="日期", format="%Y-%m-%d"),
                     alt.Tooltip("ret:Q", title="期間報酬", format="+.2%"),
                     alt.Tooltip("total:Q", title="市值", format=",.0f"),
